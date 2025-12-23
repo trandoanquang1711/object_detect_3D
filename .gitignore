@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Big files / assets
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.bag
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# Local folders
+models/
+checkpoints/
+runs/
+outputs/
+

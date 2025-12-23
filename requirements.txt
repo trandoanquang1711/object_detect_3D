@@ -1,0 +1,8 @@
+numpy
+opencv-python
+pyrealsense2
+ultralytics
+torch
+torchvision
+timm
+einops
