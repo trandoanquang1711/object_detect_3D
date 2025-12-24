@@ -5,25 +5,28 @@ import inspect
 import torch
 from ultralytics import YOLO
 
+
 @dataclass
 class DetResult:
     bbox_xyxy: Tuple[int, int, int, int]
     score: float
     label: str
 
-def iou_xyxy(a: Tuple[int,int,int,int], b: Tuple[int,int,int,int]) -> float:
+
+def iou_xyxy(a: Tuple[int, int, int, int], b: Tuple[int, int, int, int]) -> float:
     ax1, ay1, ax2, ay2 = a
     bx1, by1, bx2, by2 = b
     ix1, iy1 = max(ax1, bx1), max(ay1, by1)
     ix2, iy2 = min(ax2, bx2), min(ay2, by2)
-    iw, ih = max(0, ix2-ix1), max(0, iy2-iy1)
+    iw, ih = max(0, ix2 - ix1), max(0, iy2 - iy1)
     inter = iw * ih
     if inter <= 0:
         return 0.0
-    area_a = max(0, ax2-ax1) * max(0, ay2-ay1)
-    area_b = max(0, bx2-bx1) * max(0, by2-by1)
+    area_a = max(0, ax2 - ax1) * max(0, ay2 - ay1)
+    area_b = max(0, bx2 - bx1) * max(0, by2 - by1)
     denom = area_a + area_b - inter
     return float(inter / denom) if denom > 0 else 0.0
+
 
 class YoloWorldDetector:
     def __init__(self, weights: str):
@@ -84,7 +87,7 @@ class YoloWorldDetector:
             conf=conf,
             iou=iou,
             max_det=max_det,
-            verbose=False
+            verbose=False,
         )
         r = results[0]
         boxes = r.boxes
@@ -94,7 +97,7 @@ class YoloWorldDetector:
         xyxy = boxes.xyxy.cpu().numpy()
         confs = boxes.conf.cpu().numpy()
 
-        order = np.argsort(-confs)[:max(1, topk)]
+        order = np.argsort(-confs)[: max(1, int(topk))]
         h, w = image_bgr.shape[:2]
 
         out: List[DetResult] = []
@@ -104,5 +107,18 @@ class YoloWorldDetector:
             x2 = max(0, min(x2, w - 1))
             y1 = max(0, min(y1, h - 1))
             y2 = max(0, min(y2, h - 1))
-            out.append(DetResult((x1, y1, x2, y2), float(confs[i]), self.current_prompt))
+            cand = DetResult((x1, y1, x2, y2), float(confs[i]), self.current_prompt)
+
+            # mini-NMS: giảm bbox trùng/ráng do prompt mơ hồ
+            keep = True
+            for k in out:
+                if iou_xyxy(cand.bbox_xyxy, k.bbox_xyxy) >= 0.70:
+                    keep = False
+                    break
+            if keep:
+                out.append(cand)
+
+            if len(out) >= max(1, int(topk)):
+                break
+
         return out

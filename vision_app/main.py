@@ -6,13 +6,15 @@ from typing import Optional, Tuple, List
 import cv2
 import numpy as np
 
-# Allow running both as a package module and as a standalone script.
-try:
+# Robust imports for both:
+#   - python -m vision_app.main
+#   - python vision_app/main.py
+if __package__:
     from .config import parse_args
     from .state import AppState
     from .commands import PromptListener, Command, CmdType
     from .realsense import RealSenseD435i
-    from .yoloworld import YoloWorldDetector,iou_xyxy
+    from .yoloworld import YoloWorldDetector, iou_xyxy
     from .mobilesam import MobileSamSegmenter
     from .ui import ClickQueue
     from .overlay import draw
@@ -35,12 +37,17 @@ try:
     from .pseudo3d import Pseudo3DBoxDrawer
     from .tracker_iou import IoUTracker
     from .transforms import load_T_json, transform_point, rot_from_T
-except Exception:  # pragma: no cover
+else:  # running as script
+    import os
+    import sys
+
+    sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+
     from config import parse_args
     from state import AppState
     from commands import PromptListener, Command, CmdType
     from realsense import RealSenseD435i
-    from yoloworld import YoloWorldDetector,iou_xyxy
+    from yoloworld import YoloWorldDetector, iou_xyxy
     from mobilesam import MobileSamSegmenter
     from ui import ClickQueue
     from overlay import draw
@@ -99,33 +106,34 @@ def _choose_track_keep(
     bboxes: List[Tuple[int, int, int, int]],
     tids: List[int],
     keep_iou_min: float,
-    keep_dist_px: int
+    keep_dist_px: int,
 ) -> Optional[int]:
     if prev_tid is not None and prev_tid in tids:
         return int(prev_tid)
     if prev_bbox is None or not bboxes:
         return None
-    # choose by IoU with last bbox
+
     try:
-        from tracker_iou import iou_xyxy
+        from tracker_iou import iou_xyxy as _iou
     except Exception:
         try:
-            from .tracker_iou import iou_xyxy
+            from .tracker_iou import iou_xyxy as _iou
         except Exception:
-            iou_xyxy = None
+            _iou = None
 
-    if iou_xyxy is None:
+    if _iou is None:
         return None
 
     best_iou = -1.0
     best_tid = None
     for b, tid in zip(bboxes, tids):
-        v = float(iou_xyxy(prev_bbox, b))
+        v = float(_iou(prev_bbox, b))
         if v > best_iou:
             best_iou = v
             best_tid = int(tid)
     if best_tid is not None and best_iou >= float(keep_iou_min):
         return best_tid
+
     if keep_dist_px and keep_dist_px > 0:
         cx0, cy0 = bbox_center(prev_bbox)
         best_d = 1e9
@@ -141,6 +149,14 @@ def _choose_track_keep(
 
     return None
 
+
+def _clear_selected_3d(state: AppState, box_filter: Box3DFilter, corner_filter: Corner2DFilter):
+    state.selected_mask = None
+    state.mask_bbox = None
+    state.aabb3d_m = None
+    state.obb3d_m = None
+    box_filter.reset()
+    corner_filter.reset()
 
 
 def main():
@@ -264,7 +280,6 @@ def main():
             if hasattr(p3d, "step_age"):
                 p3d.step_age()
 
-
             # ---------- mouse clicks ----------
             for ev in clicks.pop_all():
                 if ev.button == "right":
@@ -314,18 +329,18 @@ def main():
                         state.miss_count = 0
                         dets_pairs = [(tuple(d.bbox_xyxy), float(d.score)) for d in dets]
                         tracks = tracker.update(dets_pairs)
-                        # tracks: all (for keeping IDs)
                         tracks_all = tracks
 
-                        # tracks_draw: only updated this tick (avoid stale boxes).
-                        # Confirm after a few hits; if nothing confirmed yet, still show the best fresh track.
+                        # tracks_draw: confirmed only; if none confirmed yet -> show fresh only when no selection
                         confirm_hits = max(1, getattr(tracker, "min_hits", 2))
                         tracks_draw = [t for t in tracks_all if (t.age == 0 and t.hits >= confirm_hits)]
                         if not tracks_draw:
-                            tracks_draw = [t for t in tracks_all if t.age == 0]
+                            if state.selected_tid is None:
+                                tracks_draw = [t for t in tracks_all if t.age == 0]
+                            else:
+                                tracks_draw = []
                         tracks_draw = sorted(tracks_draw, key=lambda t: t.score, reverse=True)[:3]
 
-                        # Keep ONLY confirmed + updated tracks for drawing (avoid stale/ghost boxes).
                         state.det_bboxes = [t.bbox for t in tracks_draw]
                         state.det_scores = [t.score for t in tracks_draw]
                         state.det_ids = [t.tid for t in tracks_draw]
@@ -343,19 +358,19 @@ def main():
                                 bboxes=state.det_bboxes,
                                 tids=state.det_ids,
                                 keep_iou_min=cfg.keep_iou_min,
-                                keep_dist_px=cfg.keep_dist_px
+                                keep_dist_px=cfg.keep_dist_px,
                             )
                             if keep_tid is not None:
                                 state.selected_tid = keep_tid
 
-                        # If still nothing, pick best score
                         if state.selected_tid is None and state.det_ids:
                             best_i = int(np.argmax(np.array(state.det_scores, dtype=np.float32)))
                             state.selected_tid = int(state.det_ids[best_i])
 
-                        # If selection changed, reset 3D/segmentation filters for the new instance
+                        # If selection changed -> reset mask/3D
                         if state.selected_tid != prev_sel_tid:
                             state.selected_mask = None
+                            state.mask_bbox = None
                             state.aabb3d_m = None
                             state.obb3d_m = None
                             box_filter.reset()
@@ -372,13 +387,23 @@ def main():
                             state.selected_bbox = None
                             state.selected_score = None
 
-                            # FIX: nếu mất bbox thì xoá mask để khỏi bị "đơ" tại chỗ
-                            state.selected_mask = None
+                            # FIX: mất bbox thì xoá luôn mask + 3D để khỏi "treo"
+                            _clear_selected_3d(state, box_filter, corner_filter)
 
             # ---------- update SAM (only when needed) ----------
             mask_updated = False
             if state.target and state.mode_track and state.selected_bbox is not None:
                 do_sam = state.force_update or (state.frame_idx % cfg.sam_every == 0) or state.refine_pending
+
+                # If bbox moved a lot since last mask -> force SAM refresh
+                if (not do_sam) and (state.mask_bbox is not None):
+                    try:
+                        mv_iou = float(iou_xyxy(state.selected_bbox, state.mask_bbox))
+                    except Exception:
+                        mv_iou = 1.0
+                    if mv_iou < 0.60:
+                        do_sam = True
+
                 if do_sam:
                     if state.refine_pending and state.refine_point is not None:
                         mask = segmenter.segment_from_box_and_point(color, state.selected_bbox, state.refine_point)
@@ -387,8 +412,10 @@ def main():
 
                     if cfg.min_mask_area > 0 and int(mask.sum()) < cfg.min_mask_area:
                         state.selected_mask = None
+                        state.mask_bbox = None
                     else:
                         state.selected_mask = mask
+                        state.mask_bbox = state.selected_bbox
 
                     state.refine_pending = False
                     mask_updated = True
@@ -463,17 +490,38 @@ def main():
                     state.aabb3d_m = raw_aabb
 
                 if raw_obb is not None:
-                    # gating to prevent flicker
                     pts_n = int(raw_obb.get("points", 0))
                     ext = raw_obb.get("extent", [0, 0, 0])
                     cz = float(raw_obb.get("center", [0, 0, 0])[2])
                     ext_ok = all(cfg.extent_min_m <= float(e) <= cfg.extent_max_m for e in ext)
+
                     if (
                         pts_n >= cfg.obb_min_points
                         and ext_ok
                         and (cfg.depth_min_m <= cz <= cfg.depth_max_m)
                     ):
-                        state.obb3d_m = box_filter.update(raw_obb)
+                        # temporal gating vs previous OBB to reduce "jump/rác"
+                        if state.obb3d_m is not None:
+                            try:
+                                c_prev = np.array(state.obb3d_m.get("center", [0, 0, 0]), dtype=np.float32)
+                                c_new = np.array(raw_obb.get("center", [0, 0, 0]), dtype=np.float32)
+                                if float(np.linalg.norm(c_new - c_prev)) > 0.25:
+                                    raw_obb = None
+                            except Exception:
+                                pass
+
+                        if raw_obb is not None and state.obb3d_m is not None:
+                            try:
+                                e_prev = np.array(state.obb3d_m.get("extent", [1e-6, 1e-6, 1e-6]), dtype=np.float32) + 1e-6
+                                e_new = np.array(raw_obb.get("extent", [0, 0, 0]), dtype=np.float32)
+                                ratio = e_new / e_prev
+                                if np.any(ratio < 0.50) or np.any(ratio > 2.00):
+                                    raw_obb = None
+                            except Exception:
+                                pass
+
+                        if raw_obb is not None:
+                            state.obb3d_m = box_filter.update(raw_obb)
                     # else: keep old OBB
 
             # ---------- project 3D corners every frame ----------
@@ -515,8 +563,9 @@ def main():
             fps_t = now
             fps = 0.9 * fps + 0.1 * (1.0 / dt) if dt > 0 else fps
 
-            if state.selected_bbox is None and state.selected_mask is not None:
-                state.selected_mask = None
+            # nếu mất bbox thì clear luôn 3D để khỏi wireframe treo
+            if state.selected_bbox is None and (state.selected_mask is not None or state.obb3d_m is not None):
+                _clear_selected_3d(state, box_filter, corner_filter)
 
             vis = draw(
                 image_bgr=color,
@@ -538,7 +587,7 @@ def main():
                 draw_2d=cfg.draw_2d,
             )
 
-            # ---------- pseudo-3D for ALL detections (replace 2D rectangles) ----------
+            # ---------- pseudo-3D for ALL detections ----------
             if state.target and state.det_ids:
                 for bbox, sc, tid in zip(state.det_bboxes, state.det_scores, state.det_ids):
                     d = robust_depth_in_bbox(

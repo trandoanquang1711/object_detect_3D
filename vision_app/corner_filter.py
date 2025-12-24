@@ -12,10 +12,9 @@ class _CornerState:
 class Corner2DFilter:
     """EMA-smooth 8 projected 3D corners (u,v) per track ID.
 
-    Why this helps:
-      - OBB corners can jitter a lot due to depth noise / PCA sign flips.
-      - We already stabilize the 3D box, but 2D projection still flickers.
-      - Smoothing corners makes the wireframe look 'Ultralytics-like'.
+    FIX quan trọng:
+    - Nếu corners invalid (có None), KHÔNG reset age=0 nữa.
+      Nếu reset age=0 thì corner cũ sẽ bị "treo" vĩnh viễn khi projection hỏng liên tục.
     """
 
     def __init__(self, alpha: float = 0.35, max_age: int = 30):
@@ -65,11 +64,10 @@ class Corner2DFilter:
 
         pts = self._to_float_pts(corners_uv)
         if pts is None:
-            # if we have previous state, reuse it to avoid flicker
+            # reuse last state if exists, but do NOT reset age
             st = self._states.get(oid)
             if st is None:
                 return corners_uv
-            self._age[oid] = 0
             return self._to_int_pts(st.pts)
 
         st = self._states.get(oid)

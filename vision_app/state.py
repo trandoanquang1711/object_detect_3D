@@ -24,6 +24,7 @@ class AppState:
     selected_bbox: Optional[Tuple[int, int, int, int]] = None
     selected_score: Optional[float] = None
     selected_mask: Optional[Any] = None  # np.ndarray bool
+    mask_bbox: Optional[Tuple[int, int, int, int]] = None  # bbox tại lúc tạo mask gần nhất
 
     # click-to-refine
     last_click: Optional[Tuple[int, int]] = None
@@ -52,6 +53,7 @@ class AppState:
         self.selected_bbox = None
         self.selected_score = None
         self.selected_mask = None
+        self.mask_bbox = None
 
         self.last_click = None
         self.refine_point = None
